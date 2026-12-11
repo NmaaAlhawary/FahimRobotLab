@@ -916,12 +916,234 @@ const Sim = (() => {
     ctx.onCleanup(stop);
   }
 
+  // ======================================================================
+  // MISSION: PID line follower (error e, Kp / Ki / Kd)
+  // ======================================================================
+  function mountPid(m, ctx) {
+    const { t, L } = ctx;
+    const rounds = [
+      { use: 'P', track: 'oval', base: 40, weak: 1, limit: 30, maxAvg: 1.2, maxWig: 12,
+        name: { en: 'P: steer toward the line', ar: 'P: وجّه نحو الخط' },
+        desc: { en: 'Only Kp works now. Bigger error → bigger correction. Find a Kp that is not too lazy and not too wobbly.', ar: 'Kp فقط يعمل الآن. خطأ أكبر ← تصحيح أكبر. جد قيمة Kp ليست كسولة وليست متمايلة.' } },
+      { use: 'PD', track: 'wavy', base: 70, weak: 1, limit: 15,
+        name: { en: 'D: brakes for the wobble', ar: 'D: مكابح للتمايل' },
+        desc: { en: 'Faster robot, wavy track, 15 s limit. P alone over-steers. Kd watches how fast e changes and calms the steering.', ar: 'روبوت أسرع ومسار متموّج وحد 15 ثانية. P وحده يبالغ في الانعطاف. Kd يراقب سرعة تغيّر e ويهدّئ التوجيه.' } },
+      { use: 'PID', track: 'straight', base: 50, weak: 0.65, limit: 20, maxGate: 0.2,
+        name: { en: 'I: fix the drift', ar: 'I: أصلح الانحراف' },
+        desc: { en: 'The left motor is weak, so Fahim keeps drifting a little. Pass through the narrow gate 🎯 right on the line. Ki adds up the leftover error and pushes it away.', ar: 'المحرك الأيسر ضعيف فينحرف فهيم قليلًا باستمرار. مرّ عبر البوابة الضيقة 🎯 على الخط تمامًا. Ki يجمع الخطأ المتبقي ويزيله.' } },
+    ];
+    const LINE_W = 24, DT = 0.05, PW = 2.5, TAU_M = 0.15, E_MAX = 5, GATE_X = 480;
+    const K = { kp: 0, ki: 0, kd: 0 };
+    let ri = 0, r, pts, closed, N, bot, state, time, acc, readT, idx, prog, offT, trail, hist;
+    let e = 0, lastE = 0, integ = 0, deriv = 0, u = 0, tL = 0, tR = 0, seen = true, wig = 0, side = 0, sumAbs = 0, nAbs = 0, gSum = 0, gN = 0;
+    const cv = makeCanvas(ctx.stage);
+    const g = cv.g;
+    function trackFor(kind) {
+      if (kind === 'straight') { const a = []; for (let x = 30; x <= 770; x += 2) a.push({ x, y: 250 }); return a; }
+      return trackPoints(kind);
+    }
+    const slider = (k, lbl, max, step, need) => {
+      const on = r.use.includes(need);
+      return `<div class="kline${on ? '' : ' off'}"><label class="lbl">${lbl}: <b id="${k}v">${K[k]}</b>
+        ${on ? '' : `<small>${t('locked', { n: need === 'D' ? 2 : 3 })}</small>`}</label>
+        <input type="range" id="${k}" min="0" max="${max}" step="${step}" value="${K[k]}" class="wide" dir="ltr" ${on ? '' : 'disabled'}></div>`;
+    };
+    function renderPanel() {
+      r = rounds[ri];
+      if (!r.use.includes('I')) K.ki = 0;
+      if (!r.use.includes('D')) K.kd = 0;
+      ctx.panel.innerHTML = `
+        <div class="round"><b>${t('pidRound', { n: ri + 1, m: rounds.length })}: ${L(r.name)}</b><p>${L(r.desc)}</p>
+          ${r.weak < 1 ? `<p class="warn">${t('weakMotor')}</p>` : ''}</div>
+        ${slider('kp', 'Kp (P)', 40, 1, 'P')}${slider('kd', 'Kd (D)', 3, 0.1, 'D')}${slider('ki', 'Ki (I)', 12, 0.5, 'I')}
+        <div class="row"><button class="btn run" id="go">${t('pidRun')}</button><button class="btn" id="rs">${t('reset')}</button>
+          <button class="btn run hidden" id="nx">${t('nextRound')}</button></div>
+        <div class="monitor pidmon"><h4>${t('monitor')}</h4><div id="pm"></div></div>
+        <div class="monitor"><h4>${t('graph')}</h4><div id="gh"></div></div>
+        <details class="code"><summary>${t('seeCode')}</summary><pre dir="ltr" id="code"></pre></details>`;
+      ['kp', 'ki', 'kd'].forEach((k) => {
+        const el = ctx.panel.querySelector('#' + k);
+        el.oninput = () => { K[k] = +el.value; ctx.panel.querySelector('#' + k + 'v').textContent = K[k]; };
+      });
+      ctx.panel.querySelector('#go').onclick = () => { start(); state = 'run'; ctx.setMsg(''); };
+      ctx.panel.querySelector('#rs').onclick = () => { start(); ctx.setMsg(''); };
+      ctx.panel.querySelector('#nx').onclick = () => { ri++; ctx.sfx.tap(); ctx.setMsg(''); renderPanel(); start(); };
+      graph = makeCanvas(ctx.panel.querySelector('#gh'), 320, 110);
+      pts = trackFor(r.track); closed = r.track !== 'straight'; N = pts.length;
+    }
+    let graph;
+    function start() {
+      const p0 = pts[0], p1 = pts[3];
+      bot = new Bot(p0.x, p0.y, Math.atan2(p1.y - p0.y, p1.x - p0.x));
+      state = 'idle'; time = 0; acc = 0; readT = 0; idx = 0; prog = 0; offT = 0; trail = []; hist = [];
+      e = lastE = integ = deriv = u = tL = tR = 0; seen = true; wig = 0; side = 0; sumAbs = nAbs = gSum = gN = 0;
+      measure();
+    }
+    // signed distance (cm) from the sensor centre to the line, positive = line on Fahim's right
+    function measure() {
+      const sp = bot.pt(26, 0), c = Math.cos(bot.th), s = Math.sin(bot.th);
+      let bi = idx, bd = 1e12;
+      for (let k = -60; k <= 60; k++) {
+        let j = idx + k;
+        if (closed) j = (j + N) % N; else if (j < 0 || j >= N) continue;
+        const d = (pts[j].x - sp.x) ** 2 + (pts[j].y - sp.y) ** 2;
+        if (d < bd) { bd = d; bi = j; }
+      }
+      const raw = ((pts[bi].x - sp.x) * -s + (pts[bi].y - sp.y) * c) / PX_CM;
+      seen = Math.abs(raw) <= E_MAX;
+      // out of sight: a real sensor only knows which side it last saw the line
+      return seen ? raw : Math.sign(e || raw) * (E_MAX + 1);
+    }
+    function control() {
+      e = measure();
+      integ = clamp(integ + e * DT, -30, 30);
+      deriv = (e - lastE) / DT;
+      lastE = e;
+      u = K.kp * e + K.ki * integ + K.kd * deriv;
+      tL = clamp(r.base + u, -100, 100);
+      tR = clamp(r.base - u, -100, 100);
+      if (e > 0.3 && side < 0) wig++; if (e < -0.3 && side > 0) wig++;
+      if (Math.abs(e) > 0.3) side = Math.sign(e);
+      sumAbs += Math.abs(e); nAbs++;
+      if (!closed && bot.x > GATE_X) { gSum += Math.abs(e); gN++; }
+      hist.push(e); if (hist.length > 160) hist.shift();
+    }
+    const fail = (key, vars) => { state = 'done'; tL = tR = 0; ctx.sfx.bad(); ctx.mistake(); ctx.setMsg(t(key, vars), 'bad'); };
+    function finish() {
+      state = 'done'; tL = tR = 0;
+      const avg = sumAbs / Math.max(1, nAbs), gate = gSum / Math.max(1, gN);
+      if (r.maxWig && wig > r.maxWig) return fail('pidWobbly', { n: wig, m: r.maxWig });
+      if (r.maxAvg && avg > r.maxAvg) return fail('pidLazy', { a: avg.toFixed(2), n: r.maxAvg });
+      if (r.maxGate && gate > r.maxGate) return fail('pidDrift', { a: gate.toFixed(2), n: r.maxGate });
+      ctx.sfx.good();
+      if (ri === rounds.length - 1) { ctx.win(); return; }
+      ctx.setMsg(t('pidRoundOk'), 'good');
+      ctx.panel.querySelector('#nx').classList.remove('hidden');
+    }
+    function lost() {
+      if (K.kp === 0 && !K.ki && !K.kd) return fail('pidZero');
+      if (ri === 1 && !K.kd) return fail('pidLostFast');
+      fail(wig > 6 ? 'pidLostWobble' : 'pidLost');
+    }
+    renderPanel(); start();
+    debug.get = () => bot;
+    debug.pid = () => ({ round: ri, state, e, wig, time, K, avg: sumAbs / Math.max(1, nAbs), gate: gSum / Math.max(1, gN) });
+    const stop = loop((dt) => {
+      if (state === 'run') {
+        acc += dt;
+        const h = 1 / 240;
+        while (acc >= h && state === 'run') {
+          acc -= h; time += h; readT += h;
+          // the brain runs the PID loop 20× per second
+          if (readT >= DT) { readT -= DT; control(); }
+          // motors need a moment to speed up or slow down; the left one may be weak
+          bot.L += (tL * r.weak * PW - bot.L) * h / TAU_M;
+          bot.R += (tR * PW - bot.R) * h / TAU_M;
+          bot.step(h);
+          let bi = idx, bd = 1e12;
+          for (let k = -40; k <= 40; k++) {
+            let j = idx + k;
+            if (closed) j = (j + N) % N; else if (j < 0 || j >= N) continue;
+            const d = (pts[j].x - bot.x) ** 2 + (pts[j].y - bot.y) ** 2;
+            if (d < bd) { bd = d; bi = j; }
+          }
+          let dj = bi - idx; if (dj < -N / 2) dj += N; if (dj > N / 2) dj -= N;
+          prog += dj; idx = bi;
+          offT = Math.sqrt(bd) > 34 ? offT + h : 0;
+          if (offT > 0.6) lost();
+          else if (closed ? prog >= N : bot.x >= pts[N - 1].x - 10) finish();
+          else if (time > r.limit) fail(ri === 1 ? 'pidSlow' : 'timeout', { s: time.toFixed(1), l: r.limit });
+        }
+        if (!trail.length || Math.hypot(trail[trail.length - 1].x - bot.x, trail[trail.length - 1].y - bot.y) > 4) trail.push({ x: bot.x, y: bot.y });
+      } else if (state === 'done') {
+        bot.L *= 0.9; bot.R *= 0.9; bot.step(dt);
+      }
+      monitor(); draw(); drawGraph();
+    });
+    const f1 = (v) => (Math.abs(v) < 0.005 ? '0' : (+v.toFixed(2)).toString());
+    function monitor() {
+      const say = !seen ? t('eGone') : e > 0.3 ? t('eRight') : e < -0.3 ? t('eLeft') : t('eZero');
+      const P = K.kp * e, I = K.ki * integ, D = K.kd * deriv;
+      const line = (n, col, formula, val, on) => `<div class="pterm${on ? '' : ' off'}"><b style="color:${col}">${n}</b><span dir="ltr">${formula}</span><b dir="ltr">${f1(val)}</b></div>`;
+      const pct = (v) => clamp(Math.abs(v), 0, 100);
+      ctx.panel.querySelector('#pm').innerHTML = `
+        <div class="big-read" dir="ltr">e = <b>${f1(e)}</b> cm</div><div class="esay">${say}</div>
+        ${line('P', '#F472B6', `Kp × e = ${K.kp} × ${f1(e)}`, P, true)}
+        ${line('I', '#FACC15', `Ki × Σe = ${K.ki} × ${f1(integ)}`, I, r.use.includes('I'))}
+        ${line('D', '#38BDF8', `Kd × Δe/Δt = ${K.kd} × ${f1(deriv)}`, D, r.use.includes('D'))}
+        <div class="pterm sum"><b>=</b><span>${t('corr')} (P + I + D)</span><b dir="ltr">${f1(u)}</b></div>
+        <div class="bar"><span>${t('motorL')}</span><i style="--v:${pct(tL * r.weak)}%;--c:#22C55E"></i><b dir="ltr">${Math.round(tL * r.weak)}</b></div>
+        <div class="bar"><span>${t('motorR')}</span><i style="--v:${pct(tR)}%;--c:#22C55E"></i><b dir="ltr">${Math.round(tR)}</b></div>
+        <p class="small" dir="ltr">L = ${r.base} + ${f1(u)}${r.weak < 1 ? ' (×' + r.weak + ')' : ''} · R = ${r.base} − ${f1(u)}</p>
+        <p class="small">⏱ ${time.toFixed(1)}s / ${r.limit}s · ${t('wiggles', { n: wig })} · ${closed ? t('avgErr', { a: (sumAbs / Math.max(1, nAbs)).toFixed(2) }) : t('gateErr', { a: (gSum / Math.max(1, gN)).toFixed(2) })}</p>`;
+      ctx.panel.querySelector('#code').textContent =
+`float Kp = ${K.kp}, Ki = ${K.ki}, Kd = ${K.kd};
+int base = ${r.base};
+float integral = 0, lastError = 0;
+
+void loop() {                      // 20 times a second
+  float e = readLineError();       // e = ${f1(e)} cm
+  integral += e * dt;              // Σe = ${f1(integ)}
+  float derivative = (e - lastError) / dt;   // ${f1(deriv)}
+  lastError = e;
+  float correction = Kp*e + Ki*integral + Kd*derivative;   // ${f1(u)}
+  setMotors(base + correction,     // left  = ${Math.round(tL)}
+            base - correction);    // right = ${Math.round(tR)}
+  delay(50);
+}`;
+    }
+    function drawGraph() {
+      const gg = graph.g, w = 320, h = 110, mid = h / 2, sc = (h / 2 - 6) / (E_MAX + 1);
+      gg.fillStyle = '#0A0D14'; gg.fillRect(0, 0, w, h);
+      gg.fillStyle = '#16A34A22'; gg.fillRect(0, mid - 0.3 * sc * 3, w, 0.3 * sc * 6);
+      gg.strokeStyle = '#475569'; gg.lineWidth = 1; gg.beginPath();
+      [-E_MAX, E_MAX].forEach((v) => { gg.moveTo(0, mid - v * sc); gg.lineTo(w, mid - v * sc); }); gg.stroke();
+      gg.strokeStyle = '#22C55E'; gg.lineWidth = 1.5; gg.beginPath(); gg.moveTo(0, mid); gg.lineTo(w, mid); gg.stroke();
+      gg.fillStyle = '#94a3b8'; gg.font = '10px system-ui'; gg.textAlign = 'left';
+      gg.fillText('+5 cm →', 4, mid - E_MAX * sc - 2); gg.fillText('−5 cm ←', 4, mid + E_MAX * sc + 10); gg.fillText('0', 4, mid - 3);
+      gg.strokeStyle = '#F472B6'; gg.lineWidth = 2; gg.beginPath();
+      hist.forEach((v, i) => { const x = (i / 159) * w, y = mid - v * sc; i ? gg.lineTo(x, y) : gg.moveTo(x, y); }); gg.stroke();
+    }
+    function draw() {
+      g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+      g.strokeStyle = '#111'; g.lineWidth = LINE_W; g.lineJoin = 'round'; g.lineCap = 'butt';
+      g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y))); if (closed) g.closePath(); g.stroke();
+      if (closed) { const p = pts[0]; emoji(g, '🏁', p.x, p.y + 30, 22); }
+      else {
+        // the precision gate: Fahim must pass through it right on the line
+        g.fillStyle = '#22C55E22'; g.fillRect(GATE_X, 200, W - GATE_X - 30, 100);
+        g.strokeStyle = '#16A34A'; g.lineWidth = 3; g.setLineDash([8, 6]); g.strokeRect(GATE_X, 200, W - GATE_X - 30, 100); g.setLineDash([]);
+        g.fillStyle = '#166534'; g.font = 'bold 14px system-ui'; g.textAlign = 'center';
+        g.fillText('🎯 |e| ≤ ' + r.maxGate + ' cm', (GATE_X + W - 30) / 2, 190);
+        emoji(g, '🏁', 770, 250, 26);
+      }
+      g.strokeStyle = '#F26A1B99'; g.lineWidth = 2; g.lineCap = 'round'; g.beginPath();
+      trail.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y))); g.stroke();
+      drawBot(g, bot, { showPower: state === 'run', powerL: tL * r.weak, powerR: tR });
+      // sensor bar with the error arrow from its middle to the line
+      const a = bot.pt(26, -E_MAX * PX_CM), b = bot.pt(26, E_MAX * PX_CM), c0 = bot.pt(26, 0);
+      g.strokeStyle = '#7C3AED'; g.lineWidth = 4; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      if (seen && Math.abs(e) > 0.1) {
+        const tip = bot.pt(26, e * PX_CM);
+        g.strokeStyle = '#EC4899'; g.lineWidth = 3; g.beginPath(); g.moveTo(c0.x, c0.y); g.lineTo(tip.x, tip.y); g.stroke();
+        g.fillStyle = '#EC4899'; g.beginPath(); g.arc(tip.x, tip.y, 4, 0, TAU); g.fill();
+      }
+      g.fillStyle = '#fff'; g.strokeStyle = '#7C3AED'; g.lineWidth = 2; g.beginPath(); g.arc(c0.x, c0.y, 4, 0, TAU); g.fill(); g.stroke();
+      const lb = bot.pt(26, 0);
+      const lx = clamp(lb.x + 14, 4, W - 90), ly = lb.y < 50 ? lb.y + 14 : lb.y - 34;
+      g.fillStyle = '#0A0D14cc'; roundRect(g, lx, ly, 86, 22, 8); g.fill();
+      g.fillStyle = '#F9A8D4'; g.font = 'bold 13px system-ui'; g.textAlign = 'left';
+      g.fillText('e = ' + f1(e) + ' cm', lx + 6, ly + 16);
+    }
+    ctx.onCleanup(stop);
+  }
+
   const ROBOT_FACE = `<svg viewBox="0 0 100 100"><rect x="18" y="6" width="56" height="15" rx="6" fill="#1f2937"/><rect x="18" y="79" width="56" height="15" rx="6" fill="#1f2937"/><rect x="10" y="15" width="76" height="70" rx="24" fill="#22D3EE" stroke="#0A0D14" stroke-width="4"/><rect x="54" y="28" width="24" height="44" rx="11" fill="#0A0D14"/><circle cx="67" cy="40" r="5.5" fill="#a5f3fc"/><circle cx="67" cy="60" r="5.5" fill="#a5f3fc"/><polygon points="97,50 86,40 86,60" fill="#F26A1B" stroke="#0A0D14" stroke-width="3"/></svg>`;
 
   // read-only peek used by automated tests
   const debug = {};
   return {
     debug,
-    mount: { parts: mountParts, drive: mountDrive, servo: mountServo, gears: mountGears, park: mountPark, avoid: mountAvoid, line: mountLine, light: mountLight },
+    mount: { parts: mountParts, drive: mountDrive, servo: mountServo, gears: mountGears, park: mountPark, avoid: mountAvoid, line: mountLine, light: mountLight, pid: mountPid },
   };
 })();

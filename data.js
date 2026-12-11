@@ -49,6 +49,21 @@ const STRINGS = {
     wiring: 'Wiring: sensors → motors', straight: 'Straight', crossed: 'Crossed', straightD: 'left sensor → left motor', crossedD: 'left sensor → right motor',
     powerOn: '⚡ Power on', powerOff: '■ Power off', dragLight: 'Drag the flashlight 🔦 around the lab. Fahim reacts to the light!',
     lightL: 'Left light', lightR: 'Right light',
+    // pid
+    pidRound: 'Round {n} of {m}', locked: '🔒 unlocks in round {n}', pidRun: '▶ Run', nextRound: 'Next round ▶',
+    errNow: 'e = {e} cm', eRight: 'line is to the RIGHT →', eLeft: '← line is to the LEFT', eZero: 'line is right in the middle ✔', eGone: 'line out of sight!',
+    corr: 'correction', baseSpd: 'base speed', motorL: 'Left motor', motorR: 'Right motor', graph: '📈 Error e over time (0 = on the line)',
+    wiggles: 'Wiggles: {n}', avgErr: 'Average |e|: {a} cm', gateErr: 'Error in the gate: {a} cm', seeCode: '👩‍💻 See the code Fahim runs',
+    weakMotor: '⚠️ Fahim’s left motor is weaker (only 65% power)!',
+    pidZero: 'With Kp = 0 the correction is always 0, so Fahim never steers. Make Kp bigger!',
+    pidLost: 'Fahim lost the line! Kp is too small to steer back in time. Make Kp bigger.',
+    pidLostWobble: 'Fahim wobbled off the line! Too much Kp makes him over-steer. Make Kp smaller, or use Kd.',
+    pidLostFast: 'At this speed P alone over-steers and wobbles off the curves. Add some Kd to brake the wobble!',
+    pidLazy: 'Lap done, but Fahim was {a} cm from the line on average (need ≤ {n}). Make Kp bigger so he steers harder.',
+    pidWobbly: 'Too wobbly! e flipped from side to side {n} times (max {m}). Kp is too big. Make it a little smaller.',
+    pidSlow: 'Too slow! {s}s, limit {l}s. All that wobbling wastes time. Add more Kd.',
+    pidDrift: 'Fahim reached the end, but in the gate he was still {a} cm off (need ≤ {n}). Look at the graph: e is stuck above 0. Add Ki!',
+    pidRoundOk: 'Round passed! 🎉 Press “Next round”.',
   },
   ar: {
     title: 'مختبر فهيم للروبوتات',
@@ -91,6 +106,21 @@ const STRINGS = {
     wiring: 'التوصيل: الحساسات ← المحركات', straight: 'مستقيم', crossed: 'متقاطع', straightD: 'الحساس الأيسر ← المحرك الأيسر', crossedD: 'الحساس الأيسر ← المحرك الأيمن',
     powerOn: '⚡ شغّل', powerOff: '■ أطفئ', dragLight: 'اسحب المصباح 🔦 في المختبر. فهيم يتفاعل مع الضوء!',
     lightL: 'الضوء الأيسر', lightR: 'الضوء الأيمن',
+    // pid
+    pidRound: 'الجولة {n} من {m}', locked: '🔒 يُفتح في الجولة {n}', pidRun: '▶ شغّل', nextRound: 'الجولة التالية ▶',
+    errNow: 'e = {e} سم', eRight: 'الخط على اليمين →', eLeft: '← الخط على اليسار', eZero: 'الخط في المنتصف تمامًا ✔', eGone: 'الخط خارج مدى الحساس!',
+    corr: 'التصحيح', baseSpd: 'السرعة الأساسية', motorL: 'المحرك الأيسر', motorR: 'المحرك الأيمن', graph: '📈 الخطأ e مع الزمن (0 = على الخط)',
+    wiggles: 'التمايل: {n}', avgErr: 'متوسط ⁦|e|⁩: {a} سم', gateErr: 'الخطأ داخل البوابة: {a} سم', seeCode: '👩‍💻 شاهد الكود الذي يشغّله فهيم',
+    weakMotor: '⚠️ المحرك الأيسر لفهيم أضعف (65% فقط من القوة)!',
+    pidZero: 'عندما Kp = 0 يكون التصحيح دائمًا 0، فلا يوجّه فهيم نفسه أبدًا. كبّر Kp!',
+    pidLost: 'فقد فهيم الخط! قيمة Kp صغيرة جدًا فلا يعود في الوقت المناسب. كبّر Kp.',
+    pidLostWobble: 'تمايل فهيم حتى خرج عن الخط! Kp الكبير جدًا يجعله يبالغ في الانعطاف. صغّر Kp أو استخدم Kd.',
+    pidLostFast: 'بهذه السرعة يبالغ P وحده في الانعطاف ويخرج عن المنحنيات. أضف قليلًا من Kd ليكبح التمايل!',
+    pidLazy: 'أنهى اللفة، لكن فهيم كان بعيدًا {a} سم عن الخط في المتوسط (المطلوب ≤ {n}). كبّر Kp ليوجّه نفسه بقوة أكبر.',
+    pidWobbly: 'تمايل كثير! انقلب e من جهة لأخرى {n} مرة (الحد {m}). Kp كبير جدًا، صغّره قليلًا.',
+    pidSlow: 'بطيء جدًا! {s} ث، والحد {l} ث. التمايل يضيّع الوقت. أضف المزيد من Kd.',
+    pidDrift: 'وصل فهيم للنهاية، لكنه كان منحرفًا {a} سم داخل البوابة (المطلوب ≤ {n}). انظر للرسم: e عالق فوق الصفر. أضف Ki!',
+    pidRoundOk: 'نجحت الجولة! 🎉 اضغط «الجولة التالية».',
   },
 };
 
@@ -193,6 +223,26 @@ const CHAPTERS = [
       ar: 'أطفئوا الأنوار واستخدموا مصباحًا. الطلاب «فراشات» تمشي نحو الضوء. ثم اعكسوا القاعدة ليصبحوا حشرات خجولة تختبئ.',
     },
   },
+  {
+    id: 'pid', icon: '🎛️', color: '#0D9488',
+    name: { en: 'PID Control', ar: 'التحكم PID' },
+    what: {
+      en: 'PID is how smart robots steer smoothly. Fahim measures the error e: how many cm the line is from the middle of his sensor (e > 0 means the line is to the right, e < 0 to the left, e = 0 means perfect). Then three helpers make the correction: P = Kp × e steers harder when the error is bigger. I = Ki × (all the error added up) fixes a small error that never goes away. D = Kd × (how fast e is changing) works like brakes, so Fahim does not wobble. Correction = P + I + D, then Left motor = base + correction and Right motor = base − correction.',
+      ar: 'PID هي طريقة الروبوتات الذكية لتوجّه نفسها بسلاسة. يقيس فهيم الخطأ e: كم سنتيمترًا يبعد الخط عن منتصف حساسه (⁦e > 0⁩ يعني أن الخط على اليمين، و ⁦e < 0⁩ على اليسار، و ⁦e = 0⁩ يعني ممتاز). ثم يصنع ثلاثة مساعدين التصحيح: ⁦P = Kp × e⁩ يوجّه بقوة أكبر كلما كبر الخطأ. ⁦I = Ki ×⁩ (مجموع الأخطاء مع الزمن) يصلح خطأً صغيرًا لا يختفي. ⁦D = Kd ×⁩ (سرعة تغيّر e) يعمل مثل المكابح فلا يتمايل فهيم. التصحيح = ⁦P + I + D⁩، ثم المحرك الأيسر = السرعة الأساسية + التصحيح، والأيمن = السرعة الأساسية − التصحيح.',
+    },
+    life: {
+      en: 'Riding a bike: you turn more when you are far off (P), you start straightening before you overshoot (D), and if the wind keeps pushing you, you slowly lean against it (I). Drones, cruise control and ovens use PID too.',
+      ar: 'ركوب الدراجة: تنعطف أكثر كلما ابتعدت (P)، وتبدأ بالاستقامة قبل أن تتجاوز (D)، وإذا ظلّت الريح تدفعك تميل ضدها شيئًا فشيئًا (I). الطائرات المسيّرة ومثبّت سرعة السيارة والأفران تستخدم PID أيضًا.',
+    },
+    kit: {
+      en: "Fahim's IR sensors give analog values to the ESP32 brain. Left reading − right reading = the error e, and a short PID loop turns it into motor speeds.",
+      ar: 'حساسات الخط في فهيم تعطي قيمًا تناظرية لدماغ ESP32. قراءة اليسار − قراءة اليمين = الخطأ e، وحلقة PID قصيرة تحوّله إلى سرعات للمحركات.',
+    },
+    tip: {
+      en: 'A blindfolded "robot" walks along a tape line while a partner calls out the error ("2 steps left!"). Try three partners: one only says the error (P), one also warns "slow down, you are coming back fast!" (D), and one remembers "you have been a bit left the whole time" (I).',
+      ar: '«روبوت» معصوب العينين يمشي على خط من الشريط وزميله ينادي بالخطأ («خطوتان لليسار!»). جرّبوا ثلاثة زملاء: واحد يقول الخطأ فقط (P)، وآخر ينبّه أيضًا «تمهّل، أنت تعود بسرعة!» (D)، وثالث يتذكّر «أنت منحرف لليسار قليلًا طوال الوقت» (I).',
+    },
+  },
 ];
 
 const PARTS = [
@@ -277,5 +327,11 @@ const MISSIONS = [
     title: { en: 'Moth Robot', ar: 'الروبوت الفراشة' },
     goal: { en: 'Wire the light sensors to the motors so Fahim chases your flashlight. Then lead him to all 3 stars ⭐.', ar: 'وصّل حساسات الضوء بالمحركات ليلاحق فهيم مصباحك. ثم قُده إلى النجوم الثلاث ⭐.' },
     hint: { en: 'To turn toward the light on the left, the RIGHT wheel must go faster. So the left sensor should power the right motor.', ar: 'لكي يستدير نحو الضوء على اليسار يجب أن تسرع العجلة اليمنى. إذن الحساس الأيسر يجب أن يشغّل المحرك الأيمن.' },
+  },
+  {
+    id: 'p1', chapter: 'pid', type: 'pid',
+    title: { en: 'PID Line Follower', ar: 'متتبّع الخط PID' },
+    goal: { en: 'Tune Kp, Ki and Kd so Fahim follows the line smoothly. 3 rounds: P to steer, D to stop the wobble, I to fix the drift.', ar: 'اضبط Kp و Ki و Kd ليتبع فهيم الخط بسلاسة. 3 جولات: P للتوجيه، D لإيقاف التمايل، I لإصلاح الانحراف.' },
+    hint: { en: 'Round 1: try Kp around 8. Round 2: keep Kp, add Kd around 1.5. Round 3: keep both, add Ki around 5. Watch the graph: you want e to stay close to 0 without zig-zagging.', ar: 'الجولة 1: جرّب Kp حوالي 8. الجولة 2: أبقِ Kp وأضف Kd حوالي 1.5. الجولة 3: أبقِ الاثنين وأضف Ki حوالي 5. راقب الرسم: نريد أن يبقى e قريبًا من 0 دون تعرّج.' },
   },
 ];
