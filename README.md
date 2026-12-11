@@ -13,6 +13,7 @@ Offline, bilingual (English / عربي) robotics game for kids. Each mission is 
 | 5 | Distance sensor | Robot Parking, Wall Dodger | thresholds; a moving robot slides before it stops |
 | 6 | Line sensors | Line Follower, Speed Challenge | 2-sensor rules; faster robots turn wider |
 | 7 | Light sensors | Moth Robot | sensor→motor wiring decides behaviour (Braitenberg vehicle) |
+| 8 | PID control | PID Line Follower (3 rounds) | error **e** in cm; **Kp** steers (too big = wobble), **Kd** brakes the wobble on fast curves, **Ki** removes the steady drift of a weak motor. Live P/I/D values, error graph and the matching code |
 
 Every chapter opens with a card: a plain explanation, a real-life example, where it appears in the Fahim kit, and a **hands-on teacher activity**.
 
